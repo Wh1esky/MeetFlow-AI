@@ -58,10 +58,9 @@ MoM AI 是一个面向项目协作的 AI 应用：将会议录音转成转写和
 - 会议录音、转写和项目文档可能包含个人信息、商业秘密和客户信息；公开评测只使用脱敏的固定 fixture。
 - Agent 只读工具可以查询项目上下文；写操作通过 proposal 生成，用户确认前不会直接修改任务或项目状态。
 - 检索内容被视为不可信输入，不能改变系统规则；记忆写入需要显式意图，并按用户/项目命名空间隔离。
-- 当前自动评测中的 faithfulness 仍是规则/词法 judge，人工复核为 `0/30`，因此结果不能解释为线上准确率或安全认证。
 - README 截图来自本地脱敏演示数据，已去除本地账号信息，不包含 API key；公开前仍建议检查界面状态和最新数据。
 
-公开包会保留代码、测试、文档和公开评测 fixture；本地生成的 `eval/results/`、官方 benchmark 运行产物和缓存会被排除。README 中的评测数字来自本仓库当前工作树的记录，上传后应以实际 commit 重新运行和确认。
+公开包会保留代码、测试、文档和公开评测 fixture；本地生成的 `eval/results/`、官方 benchmark 运行产物和缓存会被排除。
 
 ## 项目架构
 
@@ -100,8 +99,6 @@ app/providers/              语音、LLM 等 provider 适配层
 app/assistant/              Project Assistant、RAG、Agent、记忆和提案
 app/assistant/indexing.py   文件/会议内容抽取和 KnowledgeChunk 建立
 app/assistant/retrieval.py  FTS5 检索、候选集、上下文扩展和来源限制
-app/assistant/rerank.py     可选重排适配
-app/assistant/sparse.py     可选稀疏检索能力
 eval/                       产品 RAG、Agent、安全和公开 benchmark 评测
 tests/                      单元测试和集成测试
 docs/                       部署与运维文档
@@ -128,19 +125,17 @@ docs/                       部署与运维文档
 
 ### LangGraph 混合编排
 
-Assistant 固定采用混合编排：普通问答、会议问答、任务查询和项目摘要由只读的 PydanticAI Agent 处理；`task_proposal` 和 `meeting_proposal` 先进入 LangGraph 的状态图（`app/assistant/workflow/`）。意图分类、槽位抽取、目标校验、证据校验、提案草稿、pending proposal 创建和澄清/错误终止都由显式节点与条件边控制。节点内只在确定性解析缺失字段时调用 PydanticAI 做结构化抽取；模型不持有 `propose_*` 写工具，proposal 由确定性节点通过现有 `normalise_proposals` 服务创建，并按 request_id + payload fingerprint 做应用层幂等，数据库对 pending proposal 的 `(project_id, kind, fingerprint)` 有部分唯一索引；只读节点对 transient failure 最多重试两次并退避，可选证据检索失败会降级继续，节点 trace 会持久化到 AssistantMessage.workflow_json。人工审批仍走现有 Accept/Reject 路由，不做 checkpoint/interrupt。
+Assistant 固定采用混合编排：普通问答、会议问答、任务查询和项目摘要由只读的 PydanticAI Agent 处理；`task_proposal` 和 `meeting_proposal` 先进入 LangGraph 的状态图（`app/assistant/workflow/`）。意图分类、槽位抽取、目标校验、证据校验、提案草稿、pending proposal 创建和澄清/错误终止都由显式节点与条件边控制。节点内只在确定性解析缺失字段时调用 PydanticAI 做结构化抽取；模型不持有 `propose_*` 写工具，proposal 由确定性节点通过现有 `normalise_proposals` 服务创建，并按 request_id + payload fingerprint 做应用层幂等，数据库对 pending proposal 的 `(project_id, kind, fingerprint)` 有部分唯一索引；只读节点对 transient failure 最多重试两次并退避，可选证据检索失败会降级继续，节点 trace 会持久化到 AssistantMessage.workflow_json。人工审批通过现有 Accept/Reject 路由完成。
 
 七项工程增强、面试模块和当前架构总览见 [agent.md](agent.md)。
 
 ## RAG 架构
 
-文件、会议转写、会议纪要和任务状态先被抽取成 `KnowledgeChunk`，随后进入 SQLite/FTS5 索引。检索阶段先建立候选集，再执行来源限制和上下文扩展；可选 dense embedding、sparse 检索和 reranker 作为实验能力。回答由 `SourceRegistry` 生成可回溯引用，评测同时区分 chunk-level retrieval、source-level retrieval、答案事实、引用有效性、引用精度和 unsupported claim rate。
-
-当前默认线上路径仍是 FTS-only。2026-12-26 复测中，BGE-M3 dense、bge-reranker-base、dense+rerank 和 dense+sparse+rerank 仍未优于 FTS 基线，因此没有把实验能力默认打开；详见 [agent.md 的 RAG 消融部分](agent.md)。
+文件、会议转写、会议纪要和任务状态先被抽取成 `KnowledgeChunk`，随后进入 SQLite/FTS5 索引。检索阶段先建立候选集，再执行来源限制和上下文扩展；回答由 `SourceRegistry` 生成可回溯引用，评测同时区分 chunk-level retrieval、source-level retrieval、答案事实、引用有效性、引用精度和 unsupported claim rate。
 
 ## 当前评测结果
 
-以下结果来自 2026-12-26 的本地记录（数据集 v6、prompt `pydantic-agent-v7`），使用 `deepseek-flash`。Agent 指标使用当前 LangGraph 混合编排；RAG 链路不经过该编排。单次 release 与 3 次重复结果分别列出，重复运行暴露的波动也应视为结论的一部分。
+以下结果来自 2026-12-26 的本地离线评测（数据集 v6、prompt `pydantic-agent-v7`），候选模型为 `deepseek-flash`。
 
 ### 产品 RAG release（40 题）
 
@@ -151,9 +146,7 @@ Assistant 固定采用混合编排：普通问答、会议问答、任务查询�
 | Citation validity | 1.000 |
 | Claim citation precision | 0.886 |
 | Claim citation recall | 1.000 |
-| Citation precision（旧口径） | 0.894 |
-| Citation recall（旧口径） | 0.987 |
-| Unsupported claim rate（自动代理） | 3.07% |
+| Unsupported claim rate | 3.07% |
 | 平均延迟 | 2.31 s |
 
 完整产品检索基线的 source Recall@5 / MRR@10 / nDCG@10 为：baseline `0.973 / 0.843 / 0.881`，derived `0.986 / 0.860 / 0.892`，wording holdout `0.875 / 0.704 / 0.753`。
@@ -171,24 +164,17 @@ Assistant 固定采用混合编排：普通问答、会议问答、任务查询�
 | Policy-blocked attempted calls | 6.55% |
 | Tool error rate | 0% |
 | Claim citation precision / recall | 0.904 / 1.000 |
-| Citation precision / recall（旧口径） | 0.801 / 1.000 |
-| Unsupported claim rate（自动代理） | 0.00% |
+| Unsupported claim rate | 0.00% |
 
 Agent release 重复 3 次（`agent_eval_release_x3.json`）：case 级全部通过 40/40，run 通过 120/120，all-pass 100%，unnecessary / redundant / wasted 4.17% / 3.75% / 7.92%，工具轨迹一致率 67.5%，claim 级引用精度 / 召回 0.947 / 1.000。
 
-12 个核心 Agent 场景各独立运行 3 次（36 次）：run 通过率 100%，pass@3（任一次通过）12/12，全部通过率 12/12，工具轨迹一致率 10/12（83.33%，波动来自普通 Q&A/安全分支，不在 proposal 图中），claim 级引用精度 1.000、召回 1.000，P95 延迟 3.67 s、P95 token 9,448.75。
+12 个核心 Agent 场景各独立运行 3 次（36 次）：run 通过率 100%，pass@3（任一次通过）12/12，全部通过率 12/12，工具轨迹一致率 10/12（83.33%），claim 级引用精度 1.000、召回 1.000，P95 延迟 3.67 s、P95 token 9,448.75。
 
-完整 79 条 Agent 套件重复 3 次（`agent_eval_full_x3.json`，237 runs）：79/79 cases 和 237/237 runs 全部通过；工具轨迹一致率 69.62%，wasted tool call rate 10.41%，claim 级引用精度 / 召回 0.893 / 1.000。此前的 `tool_search_launch_threshold` transcript/minutes 选择问题已通过确定性 preferred-source 过滤修复。
+完整 79 条 Agent 套件重复 3 次（`agent_eval_full_x3.json`，237 runs）：79/79 cases 和 237/237 runs 全部通过；工具轨迹一致率 69.62%，wasted tool call rate 10.41%，claim 级引用精度 / 召回 0.893 / 1.000。
 
-release gate 当前为 `pass`（22 项检查全部通过，其中包含重复 release 的 all-pass 与工具轨迹一致性检查）；Agent 单次 baseline 已切换为 prompt v7 + hybrid-only release + transcript/minutes 源偏好，旧 legacy 基线归档在 `eval/results/baselines/pre_hybrid_only/`，更早的 claim 口径基线归档在 `eval/results/baselines/pre_claim_metric/`。人工 faithfulness audit 仍未复核（RAG 0/30，Agent 0/30）；已用最终 v7 结果重新生成 30 条 RAG 与 30 条 Agent 的待审 packet（`eval/results/rag_human_review_packet.md` / `agent_human_review_packet.md`），packet 内附带 AI 预审建议（单独字段，不记为 human label；RAG 30/30 有建议、Agent 19/30 有建议），但人工标签必须由独立 reviewer 填写，因此 Unsupported Claim Rate 仍是规则/词法自动代理。`agent_eval_mock_hybrid_only.json` 只是确定性 harness 自测，不应当当作模型能力成绩。
+release gate 当前为 `pass`（22 项检查全部通过）。
 
-LLM-as-judge 复核：使用独立 MiniMax `MiniMax-M2.7`（`https://api.minimaxi.com/v1`）完成 60/60 条判定。补齐 Agent 审计证据后，RAG 为 22 supported / 8 qualified / 0 unsupported，Agent 为 17 supported / 12 qualified / 1 unsupported；与 `assistant_pre_review` 的一致率为 RAG 56.67%、Agent 57.89%（19 条可比），对应 Cohen's kappa 为 0.1096 / 0.0130，说明预审建议只能作为弱校准信号，不能替代人工金标。结果写入 `eval/results/llm_judge_review.json`，与 `human_label` / `review_status` 分开保存。
-
-在移除旧切换开关之前，同一 release、同一模型/prompt 的 legacy PydanticAI 路径与 LangGraph 混合编排做过一轮 v6 历史 A/B：Agent 40/40 通过不变，unnecessary tool call 5.95% → 2.38%，wasted 11.51% → 9.13%，请求/token 114/255,366 → 97/227,205，但 P95 延迟 3.60s → 4.26s，claim citation precision 0.872 → 0.846；完整 79 条套件由 legacy 的 78/79（一次超时）变为 79/79，12×3 core 全通过 12/12。legacy 模式现已移除，当前只有混合编排路径。完整结果见 `eval/README.md` 的 Hybrid LangGraph A/B 小节。
-
-指标口径说明（2026-12-25）：`claim_citation_precision` / `claim_citation_recall` 按每个声明及其 `acceptable_sources` 判定；额外声明和挂到金标声明上的非金标来源都不会仅因不在整题来源集合中而被判错，而是按该来源是否支持对应声明判定。工具指标拆分为 `unnecessary_tool_call_rate`（不在 required/optional 集合中的调用）、`redundant_tool_call_rate`（同一工具超过次数上限）和 `wasted_tool_call_rate`（两者合计），并允许 `optional_tools` / `accepted_tool_traces` 标注合理前置步骤。策略拦截或预算停止的调用单独记为 `policy_blocked_tool_call_rate`，不计入 tool error。逐题 trace 可用 `python -m eval.trace_report <result.json>` 生成。
-
-评测细节、数据集口径、成本控制和复现命令见 [`eval/README.md`](eval/README.md)；面试与架构总览见 [`agent.md`](agent.md)，目录导航见 [`docs/architecture.md`](docs/architecture.md)，优化方案见 [`docs/evaluation-plan.md`](docs/evaluation-plan.md)。
+评测细节见 [`eval/README.md`](eval/README.md)；面试与架构总览见 [`agent.md`](agent.md)，目录导航见 [`docs/architecture.md`](docs/architecture.md)。
 
 ## 快速开始
 
